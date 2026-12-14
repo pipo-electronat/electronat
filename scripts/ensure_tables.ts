@@ -285,6 +285,8 @@ export async function ensureTables() {
         phone varchar(20),
         taxId varchar(50),
         address text,
+        creditDays int NOT NULL DEFAULT 30,
+        creditLimit int NOT NULL DEFAULT 0,
         createdAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updatedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         CONSTRAINT suppliers_id PRIMARY KEY(id)
@@ -872,6 +874,10 @@ export async function ensureTables() {
     // (for tables that were created by old migrations without these columns)
     // ============================================================
     console.log("\n[EnsureTables] Checking for missing columns on existing tables...");
+
+    // suppliers extra columns (Drizzle insert fields)
+    await runSQL("suppliers.creditDays column", "ALTER TABLE suppliers ADD COLUMN creditDays int NOT NULL DEFAULT 30");
+    await runSQL("suppliers.creditLimit column", "ALTER TABLE suppliers ADD COLUMN creditLimit int NOT NULL DEFAULT 0");
 
     // inventory columns
     await runSQL("inventory.batchNumber", `ALTER TABLE inventory ADD COLUMN batchNumber VARCHAR(50) AFTER productId`);

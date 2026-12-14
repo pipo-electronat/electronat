@@ -1,0 +1,163 @@
+# Dependencies
+**/node_modules
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+*.dist
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+server_stdout.log
+server_stderr.log
+devserver.out.log
+devserver.err.log
+err.log
+tmp.log
+my_server_stderr.log
+my_server_stdout.log
+pnpmv.log
+pnpmv.err.log
+
+# Runtime data
+pids
+*.pid
+*.seed
+*.pid.lock
+*.bak
+
+# Coverage directory used by tools like istanbul
+coverage/
+*.lcov
+
+# nyc test coverage
+.nyc_output
+
+# Dependency directories
+jspm_packages/
+
+# TypeScript cache
+*.tsbuildinfo
+
+# Optional npm cache directory
+.npm
+
+# Optional eslint cache
+.eslintcache
+
+# Microbundle cache
+.rpt2_cache/
+.rts2_cache_cjs/
+.rts2_cache_es/
+.rts2_cache_umd/
+
+# Optional REPL history
+.node_repl_history
+
+# Output of 'npm pack'
+*.tgz
+
+# Yarn Integrity file
+.yarn-integrity
+
+# parcel-bundler cache (https://parceljs.org/)
+.cache
+.parcel-cache
+
+# Next.js build output
+.next
+
+# Nuxt.js build / generate output
+.nuxt
+
+# Gatsby files
+.cache/
+
+# Storybook build outputs
+.out
+.storybook-out
+
+# Temporary folders
+tmp/
+temp/
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Webdev artifacts (checkpoint zips, migrations, etc.)
+.webdev/
+
+# Manus-specific (no necesarios fuera de esa plataforma)
+.manus/
+.manus-logs/
+.codex-runtime/
+client/public/__manus__/
+
+# Uploads (se gestionan en Railway con volúmenes o S3)
+uploads/
+
+# Scratch files
+scratch/
+
+# Local runtime demo/config JSON & sensitive business data
+server/demo_data*.json
+server/company_config.json
+
+# Security/financial reports & debug dumps/scripts (never push to public GitHub)
+AUDITORIA_*.md
+*_output.txt
+products_dump.json
+check_*.js
+check_*.cjs
+check_*.mjs
+find_*.cjs
+extract_*.cjs
+scratch_*.mjs
+debug-inventory.cjs
+diagnose_sync.cjs
+test-*.ps1
+test_api*.mjs
+kefir_control_segment.js
+verify_fix.*
+dump_products.ts
+inspect_units.mjs
+show_db_contents.ts
+seed_admin.ts
+seed_user_request.ts
+legacy_backup/
+.railway/
+check_cash.ts
+check_sessions.ts
+create_tables.ts
+create_transfers.cjs
+manual_migrate.ts

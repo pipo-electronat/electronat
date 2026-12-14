@@ -878,6 +878,7 @@ export async function ensureTables() {
     // suppliers extra columns (Drizzle insert fields)
     await runSQL("suppliers.creditDays column", "ALTER TABLE suppliers ADD COLUMN creditDays int NOT NULL DEFAULT 30");
     await runSQL("suppliers.creditLimit column", "ALTER TABLE suppliers ADD COLUMN creditLimit int NOT NULL DEFAULT 0");
+    await runSQL("branches.phone column", "ALTER TABLE branches ADD COLUMN phone varchar(50) NULL");
 
     // inventory columns
     await runSQL("inventory.batchNumber", `ALTER TABLE inventory ADD COLUMN batchNumber VARCHAR(50) AFTER productId`);

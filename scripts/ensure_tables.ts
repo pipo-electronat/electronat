@@ -336,7 +336,7 @@ export async function ensureTables() {
       ALTER TABLE purchaseItems MODIFY COLUMN productId int NULL
     `);
     await runSQL("purchaseItems.unitId ensure", `
-      ALTER TABLE purchaseItems ADD COLUMN IF NOT EXISTS unitId int NULL AFTER purchaseId
+      ALTER TABLE purchaseItems ADD COLUMN unitId int NULL AFTER purchaseId
     `);
 
     // ============================================================
@@ -620,8 +620,8 @@ export async function ensureTables() {
     `);
     // Migrate existing saleItems — make productId nullable and add unitId/pricingType
     await runSQL("saleItems.productId nullable", `ALTER TABLE saleItems MODIFY COLUMN productId int NULL`);
-    await runSQL("saleItems.unitId column", `ALTER TABLE saleItems ADD COLUMN IF NOT EXISTS unitId int NULL AFTER productId`);
-    await runSQL("saleItems.pricingType column", `ALTER TABLE saleItems ADD COLUMN IF NOT EXISTS pricingType enum('unit','wholesale','discount') NOT NULL DEFAULT 'unit' AFTER unitId`);
+    await runSQL("saleItems.unitId column", `ALTER TABLE saleItems ADD COLUMN unitId int NULL AFTER productId`);
+    await runSQL("saleItems.pricingType column", `ALTER TABLE saleItems ADD COLUMN pricingType enum('unit','wholesale','discount') NOT NULL DEFAULT 'unit' AFTER unitId`);
 
     // ============================================================
     // 22. AUDIT LOG
@@ -790,6 +790,7 @@ export async function ensureTables() {
       )
     `);
 
+    await runSQL("inventory_transfers.direction column", "ALTER TABLE inventory_transfers ADD COLUMN direction varchar(50) NOT NULL DEFAULT 'branch_transfer'");
     await runSQL("inventory_transfers.sourceBranchId column", `
       ALTER TABLE inventory_transfers ADD COLUMN sourceBranchId int NOT NULL DEFAULT 1 AFTER direction
     `);

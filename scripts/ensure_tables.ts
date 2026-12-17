@@ -587,11 +587,11 @@ export async function ensureTables() {
       )
     `);
     // Migrate existing sales table — add missing columns and expand enum
-    await runSQL("sales.branchId column", `ALTER TABLE sales ADD COLUMN IF NOT EXISTS branchId int NOT NULL DEFAULT 1 AFTER saleNumber`);
-    await runSQL("sales.dueDate column", `ALTER TABLE sales ADD COLUMN IF NOT EXISTS dueDate varchar(10) NULL AFTER paymentStatus`);
-    await runSQL("sales.warrantyDays column", `ALTER TABLE sales ADD COLUMN IF NOT EXISTS warrantyDays int NOT NULL DEFAULT 30 AFTER dueDate`);
-    await runSQL("sales.adminOverrideUserId column", `ALTER TABLE sales ADD COLUMN IF NOT EXISTS adminOverrideUserId int NULL AFTER warrantyDays`);
-    await runSQL("sales.creditDays column", `ALTER TABLE sales ADD COLUMN IF NOT EXISTS creditDays int NULL AFTER warrantyDays`);
+    await runSQL("sales.branchId column", `ALTER TABLE sales ADD COLUMN branchId int NOT NULL DEFAULT 1 AFTER saleNumber`);
+    await runSQL("sales.dueDate column", `ALTER TABLE sales ADD COLUMN dueDate varchar(10) NULL AFTER paymentStatus`);
+    await runSQL("sales.warrantyDays column", `ALTER TABLE sales ADD COLUMN warrantyDays int NOT NULL DEFAULT 30 AFTER dueDate`);
+    await runSQL("sales.adminOverrideUserId column", `ALTER TABLE sales ADD COLUMN adminOverrideUserId int NULL AFTER warrantyDays`);
+    await runSQL("sales.creditDays column", `ALTER TABLE sales ADD COLUMN creditDays int NULL AFTER warrantyDays`);
     // Expand paymentMethod enum to include 'credit'
     await runSQL("sales.paymentMethod expand enum", `
       ALTER TABLE sales MODIFY COLUMN paymentMethod enum('cash','qr','transfer','credit') NOT NULL

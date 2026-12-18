@@ -68,6 +68,156 @@ async function saveUploadedFileLocally(fileName: string, buffer: Buffer) {
   return `/uploads/${fileName}`;
 }
 
+async function snapshotLocalUploads() {
+  const uploadsDir = path.resolve(process.cwd(), "uploads");
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = await fs.readdir(uploadsDir, { withFileTypes: true });
+  } catch (error: any) {
+    if (error?.code === "ENOENT") return [];
+    throw error;
+  }
+
+  const mimeByExtension: Record<string, string> = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+  };
+  const files: Array<{ name: string; mimeType: string; sizeBytes: number; dataBase64: string }> = [];
+
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(entry.name)) {
+      throw new Error("Nombre no permitido en uploads: " + entry.name);
+    }
+    const extension = path.extname(entry.name).toLowerCase();
+    const mimeType = mimeByExtension[extension];
+    if (!mimeType) throw new Error("Tipo de archivo no respaldable en uploads: " + entry.name);
+
+    const filePath = path.resolve(uploadsDir, entry.name);
+    if (path.dirname(filePath) !== uploadsDir) {
+      throw new Error("Ruta de archivo inválida en uploads: " + entry.name);
+    }
+    const contents = await fs.readFile(filePath);
+    files.push({
+      name: entry.name,
+      mimeType,
+      sizeBytes: contents.length,
+      dataBase64: contents.toString("base64"),
+    });
+  }
+
+  return files;
+}
+type StagedUploadRestore = {
+  uploadsDir: string;
+  stagingDir: string;
+  previousDir: string;
+  fileCount: number;
+  previousMoved: boolean;
+  installed: boolean;
+};
+
+async function stageLocalUploadsFromBackup(files: any[]): Promise<StagedUploadRestore> {
+  if (!Array.isArray(files)) throw new Error("El backup no contiene el listado de archivos locales.");
+  const uploadsDir = path.resolve(process.cwd(), "uploads");
+  const parentDir = path.dirname(uploadsDir);
+  const suffix = Date.now() + "-" + Math.random().toString(16).slice(2);
+  const stagingDir = path.join(parentDir, ".electronat-uploads-restore-" + suffix);
+  const previousDir = path.join(parentDir, ".electronat-uploads-previous-" + suffix);
+  const mimeByExtension: Record<string, string> = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+  };
+
+  await fs.mkdir(stagingDir, { recursive: false });
+  try {
+    for (const file of files) {
+      if (!file || typeof file !== "object") throw new Error("Archivo inválido en el backup.");
+      if (typeof file.name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(file.name)) {
+        throw new Error("Nombre de archivo inválido en el backup.");
+      }
+      const mimeType = mimeByExtension[path.extname(file.name).toLowerCase()];
+      if (!mimeType || file.mimeType !== mimeType) throw new Error("Tipo de archivo inválido en el backup.");
+      if (typeof file.dataBase64 !== "string" || file.dataBase64.length > 7 * 1024 * 1024) {
+        throw new Error("Contenido de archivo inválido o demasiado grande.");
+      }
+      const contents = Buffer.from(file.dataBase64, "base64");
+      if (contents.length > 5 * 1024 * 1024 || contents.toString("base64") !== file.dataBase64) {
+        throw new Error("El contenido de un archivo del backup está dañado.");
+      }
+      if (file.sizeBytes !== undefined && Number(file.sizeBytes) !== contents.length) {
+        throw new Error("El tamaño de un archivo del backup no coincide.");
+      }
+      await fs.writeFile(path.join(stagingDir, file.name), contents, { flag: "wx" });
+    }
+    return {
+      uploadsDir,
+      stagingDir,
+      previousDir,
+      fileCount: files.length,
+      previousMoved: false,
+      installed: false,
+    };
+  } catch (error) {
+    await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function activateStagedLocalUploads(staged: StagedUploadRestore) {
+  try {
+    await fs.rename(staged.uploadsDir, staged.previousDir);
+    staged.previousMoved = true;
+  } catch (error: any) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+
+  try {
+    await fs.rename(staged.stagingDir, staged.uploadsDir);
+    staged.installed = true;
+  } catch (error) {
+    if (staged.previousMoved) {
+      await fs.rename(staged.previousDir, staged.uploadsDir);
+      staged.previousMoved = false;
+    }
+    throw error;
+  }
+
+  return staged.fileCount;
+}
+
+async function finalizeStagedLocalUploads(staged: StagedUploadRestore) {
+  if (staged.previousMoved) {
+    await fs.rm(staged.previousDir, { recursive: true, force: true }).catch((error) => {
+      console.warn("[Restore] Could not remove old uploads after restore:", error);
+    });
+    staged.previousMoved = false;
+  }
+  staged.installed = false;
+  await fs.rm(staged.stagingDir, { recursive: true, force: true }).catch(() => {});
+}
+
+async function rollbackStagedLocalUploads(staged: StagedUploadRestore) {
+  if (staged.installed) {
+    await fs.rm(staged.uploadsDir, { recursive: true, force: true });
+    staged.installed = false;
+  }
+  if (staged.previousMoved) {
+    await fs.rename(staged.previousDir, staged.uploadsDir);
+    staged.previousMoved = false;
+  }
+  await fs.rm(staged.stagingDir, { recursive: true, force: true }).catch(() => {});
+}
+
+async function discardStagedLocalUploads(staged: StagedUploadRestore | null) {
+  if (staged) await fs.rm(staged.stagingDir, { recursive: true, force: true }).catch(() => {});
+}
 async function runDatabaseMigrations() {
   if (!process.env.DATABASE_URL) {
     console.log("[Database] DATABASE_URL not configured; skipping migrations");
@@ -737,309 +887,100 @@ async function startServer() {
     try {
       // ── MODO DEMO (sin DATABASE_URL) ──
       if (!process.env.DATABASE_URL) {
-        const {
-          MOCK_UNITS, MOCK_SALES, MOCK_SALE_ITEMS, MOCK_PURCHASES, MOCK_PURCHASE_ITEMS,
-          MOCK_CUSTOMERS, MOCK_SUPPLIERS, MOCK_REPAIRS, MOCK_WARRANTIES, MOCK_RETURNS,
-          MOCK_FINANCIAL_TRANSACTIONS, MOCK_CASH_CLOSURES, MOCK_CASH_OPENINGS,
-          MOCK_OPERATIONAL_EXPENSES, MOCK_ACCOUNTS_PAYABLE, MOCK_ACCOUNTS_RECEIVABLE,
-          MOCK_CREDIT_PAYMENTS, MOCK_QUOTATIONS, MOCK_QUOTATION_ITEMS,
-          MOCK_UNIT_EVENTS, MOCK_USERS, MOCK_BRANCHES,
-        } = await import("../db");
+        const demoBackup = await (async () => {
+          const db = await import("../db");
+          const collections = Object.entries(db)
+            .filter(([name, value]) => name.startsWith("MOCK_") && Array.isArray(value))
+            .sort(([left], [right]) => left.localeCompare(right));
+          const modulos: Record<string, any> = {};
 
-        const backup = {
-          meta: {
-            version: APP_VERSION,
-            generatedAt: new Date().toISOString(),
-            mode: "demo",
-            description: "Backup manual ELECTRONAT — Modo Demo",
-          },
-          modulos: {
-            inventario: {
-              descripcion: "Equipos registrados en el sistema",
-              total: (MOCK_UNITS as any[]).length,
-              datos: MOCK_UNITS,
-            },
-            ventas: {
-              descripcion: "Historial completo de ventas",
-              total: (MOCK_SALES as any[]).length,
-              datos: MOCK_SALES,
-            },
-            items_ventas: {
-              descripcion: "Detalle de equipos por venta",
-              total: (MOCK_SALE_ITEMS as any[]).length,
-              datos: MOCK_SALE_ITEMS,
-            },
-            cotizaciones: {
-              descripcion: "Cotizaciones generadas",
-              total: (MOCK_QUOTATIONS as any[]).length,
-              datos: MOCK_QUOTATIONS,
-            },
-            compras: {
-              descripcion: "Historial de compras a proveedores",
-              total: (MOCK_PURCHASES as any[]).length,
-              datos: MOCK_PURCHASES,
-            },
-            items_compras: {
-              descripcion: "Detalle de items por compra",
-              total: (MOCK_PURCHASE_ITEMS as any[]).length,
-              datos: MOCK_PURCHASE_ITEMS,
-            },
-            proveedores: {
-              descripcion: "Proveedores registrados",
-              total: (MOCK_SUPPLIERS as any[]).length,
-              datos: MOCK_SUPPLIERS,
-            },
-            clientes: {
-              descripcion: "Clientes registrados",
-              total: (MOCK_CUSTOMERS as any[]).length,
-              datos: MOCK_CUSTOMERS,
-            },
-            reparaciones: {
-              descripcion: "Órdenes de reparación",
-              total: (MOCK_REPAIRS as any[]).length,
-              datos: MOCK_REPAIRS,
-            },
-            garantias: {
-              descripcion: "Garantías registradas",
-              total: (MOCK_WARRANTIES as any[]).length,
-              datos: MOCK_WARRANTIES,
-            },
-            devoluciones: {
-              descripcion: "Devoluciones procesadas",
-              total: (MOCK_RETURNS as any[]).length,
-              datos: MOCK_RETURNS,
-            },
-            caja_transacciones: {
-              descripcion: "Transacciones financieras (ingresos y egresos)",
-              total: (MOCK_FINANCIAL_TRANSACTIONS as any[]).length,
-              datos: MOCK_FINANCIAL_TRANSACTIONS,
-            },
-            caja_cierres: {
-              descripcion: "Cierres de caja",
-              total: (MOCK_CASH_CLOSURES as any[]).length,
-              datos: MOCK_CASH_CLOSURES,
-            },
-            caja_aperturas: {
-              descripcion: "Aperturas de caja",
-              total: (MOCK_CASH_OPENINGS as any[]).length,
-              datos: MOCK_CASH_OPENINGS,
-            },
-            gastos_operativos: {
-              descripcion: "Gastos operativos registrados",
-              total: (MOCK_OPERATIONAL_EXPENSES as any[]).length,
-              datos: MOCK_OPERATIONAL_EXPENSES,
-            },
-            cuentas_por_pagar: {
-              descripcion: "Cuentas pendientes de pago a proveedores",
-              total: (MOCK_ACCOUNTS_PAYABLE as any[]).length,
-              datos: MOCK_ACCOUNTS_PAYABLE,
-            },
-            cuentas_por_cobrar: {
-              descripcion: "Cuentas pendientes de cobro a clientes",
-              total: (MOCK_ACCOUNTS_RECEIVABLE as any[]).length,
-              datos: MOCK_ACCOUNTS_RECEIVABLE,
-            },
-            pagos_credito: {
-              descripcion: "Pagos realizados de créditos",
-              total: (MOCK_CREDIT_PAYMENTS as any[]).length,
-              datos: MOCK_CREDIT_PAYMENTS,
-            },
-            eventos_equipos: {
-              descripcion: "Historial de estados por equipo",
-              total: (MOCK_UNIT_EVENTS as any[]).length,
-              datos: MOCK_UNIT_EVENTS,
-            },
-            sucursales: {
-              descripcion: "Sucursales configuradas",
-              total: (MOCK_BRANCHES as any[]).length,
-              datos: MOCK_BRANCHES,
-            },
-            usuarios: {
-              descripcion: "Usuarios del sistema (sin contraseñas)",
-              total: (MOCK_USERS as any[]).length,
-              datos: (MOCK_USERS as any[]).map((u: any) => ({
-                id: u.id, username: u.username, name: u.name,
-                email: u.email, role: u.role, createdAt: u.createdAt,
-              })),
-            },
-          },
-        };
+          for (const [name, rows] of collections) {
+            const key = "demo_" + name;
+            modulos[key] = {
+              descripcion: name.replace(/^MOCK_/, "").replace(/_/g, " "),
+              total: (rows as any[]).length,
+              datos: rows,
+            };
+          }
 
-        const filename = `electronat-backup-demo-${new Date().toISOString().slice(0, 10)}.json`;
+          const files = await snapshotLocalUploads();
+          return {
+            meta: {
+              version: APP_VERSION,
+              formatVersion: 2,
+              generatedAt: new Date().toISOString(),
+              mode: "demo",
+              description: "Backup completo ELECTRONAT — datos demo y archivos locales",
+              includedCollections: collections.map(([name]) => name),
+              localFileCount: files.length,
+              excluded: ["sesiones temporales", "secretos y variables de entorno"],
+            },
+            modulos,
+            files,
+          };
+        })();
+
+        const demoFilename = `electronat-backup-demo-${new Date().toISOString().slice(0, 10)}.json`;
         res.setHeader("Content-Type", "application/json");
-        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-        return res.json(backup);
+        res.setHeader("Content-Disposition", `attachment; filename="${demoFilename}"`);
+        return res.json(demoBackup);
+
       }
 
       // ── MODO PRODUCCIÓN (con DATABASE_URL) ──
       const mysql = await import("mysql2/promise");
       connection = await mysql.default.createConnection(process.env.DATABASE_URL);
 
-      const queryTable = async (table: string) => {
-        try {
-          const [rows] = await connection.query(`SELECT * FROM \`${table}\``);
-          return rows as any[];
-        } catch {
-          return [];
+      const quote = String.fromCharCode(96);
+      const [tableRows] = await connection.query("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'");
+      const excludedTables = new Set(["sessions", "__drizzle_migrations"]);
+      const allTables = (tableRows as any[]).map((row) => String(Object.values(row)[0]));
+      const unsafeTableNames = allTables.filter((table) => !isSafeSqlIdentifier(table));
+      if (unsafeTableNames.length > 0) {
+        throw new Error("Hay tablas con nombres no compatibles con el formato de backup: " + unsafeTableNames.join(", "));
+      }
+      const tables = allTables.filter((table) => !excludedTables.has(table)).sort();
+
+      if (tables.length === 0) throw new Error("No se encontraron tablas de datos para respaldar.");
+
+      await connection.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      await connection.query("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+      const modulos: Record<string, any> = {};
+      for (const table of tables) {
+        const entry = RESTORE_TABLE_ALLOWLIST.find((candidate) => candidate.table === table);
+        const key = entry?.key ?? "tabla_" + table;
+        if (Object.prototype.hasOwnProperty.call(modulos, key)) {
+          throw new Error("Clave de módulo duplicada al respaldar la tabla " + table);
         }
-      };
+        const [rows] = await connection.query("SELECT * FROM " + quote + table + quote);
+        modulos[key] = {
+          descripcion: entry ? entry.key.replace(/_/g, " ") : table,
+          total: (rows as any[]).length,
+          datos: rows,
+        };
+      }
+      const localFiles = await snapshotLocalUploads();
+      await connection.commit();
 
-      const [
-        units, sales, saleItems, quotations, quotationItems,
-        purchases, purchaseItems, suppliers, customers,
-        repairs, warranties, returns_,
-        transactions, closures, openings, opExpenses,
-        accountsPayable, accountsReceivable, creditPayments,
-        unitEvents, branches, users,
-      ] = await Promise.all([
-        queryTable("units"),
-        queryTable("sales"),
-        queryTable("saleItems"),
-        queryTable("quotations"),
-        queryTable("quotationItems"),
-        queryTable("purchases"),
-        queryTable("purchaseItems"),
-        queryTable("suppliers"),
-        queryTable("customers"),
-        queryTable("repairs"),
-        queryTable("warranties"),
-        queryTable("returns"),
-        queryTable("financialTransactions"),
-        queryTable("cashClosures"),
-        queryTable("cashOpenings"),
-        queryTable("operationalExpenses"),
-        queryTable("accountsPayable"),
-        queryTable("accountsReceivable"),
-        queryTable("creditPayments"),
-        queryTable("unitEvents"),
-        queryTable("branches"),
-        queryTable("users"),
-      ]);
-
-      const backup = {
+      const backup: any = {
         meta: {
           version: APP_VERSION,
+          formatVersion: 2,
           generatedAt: new Date().toISOString(),
           mode: "production",
-          description: "Backup manual ELECTRONAT — Base de datos producción",
+          description: "Backup completo ELECTRONAT — datos y archivos locales",
+          includedTables: tables,
+          excluded: [
+            "sessions: sesiones temporales; se invalidan después de restaurar",
+            "__drizzle_migrations: control interno de migraciones",
+            "secretos y variables de entorno de Railway",
+            "código fuente, disponible en GitHub",
+          ],
         },
-        modulos: {
-          inventario: {
-            descripcion: "Equipos registrados en el sistema",
-            total: units.length,
-            datos: units,
-          },
-          ventas: {
-            descripcion: "Historial completo de ventas",
-            total: sales.length,
-            datos: sales,
-          },
-          items_ventas: {
-            descripcion: "Detalle de equipos por venta",
-            total: saleItems.length,
-            datos: saleItems,
-          },
-          cotizaciones: {
-            descripcion: "Cotizaciones generadas",
-            total: quotations.length,
-            datos: quotations,
-          },
-          items_cotizaciones: {
-            descripcion: "Detalle de items por cotización",
-            total: quotationItems.length,
-            datos: quotationItems,
-          },
-          compras: {
-            descripcion: "Historial de compras a proveedores",
-            total: purchases.length,
-            datos: purchases,
-          },
-          items_compras: {
-            descripcion: "Detalle de items por compra",
-            total: purchaseItems.length,
-            datos: purchaseItems,
-          },
-          proveedores: {
-            descripcion: "Proveedores registrados",
-            total: suppliers.length,
-            datos: suppliers,
-          },
-          clientes: {
-            descripcion: "Clientes registrados",
-            total: customers.length,
-            datos: customers,
-          },
-          reparaciones: {
-            descripcion: "Órdenes de reparación",
-            total: repairs.length,
-            datos: repairs,
-          },
-          garantias: {
-            descripcion: "Garantías registradas",
-            total: warranties.length,
-            datos: warranties,
-          },
-          devoluciones: {
-            descripcion: "Devoluciones procesadas",
-            total: returns_.length,
-            datos: returns_,
-          },
-          caja_transacciones: {
-            descripcion: "Transacciones financieras (ingresos y egresos)",
-            total: transactions.length,
-            datos: transactions,
-          },
-          caja_cierres: {
-            descripcion: "Cierres de caja",
-            total: closures.length,
-            datos: closures,
-          },
-          caja_aperturas: {
-            descripcion: "Aperturas de caja",
-            total: openings.length,
-            datos: openings,
-          },
-          gastos_operativos: {
-            descripcion: "Gastos operativos registrados",
-            total: opExpenses.length,
-            datos: opExpenses,
-          },
-          cuentas_por_pagar: {
-            descripcion: "Cuentas pendientes de pago a proveedores",
-            total: accountsPayable.length,
-            datos: accountsPayable,
-          },
-          cuentas_por_cobrar: {
-            descripcion: "Cuentas pendientes de cobro a clientes",
-            total: accountsReceivable.length,
-            datos: accountsReceivable,
-          },
-          pagos_credito: {
-            descripcion: "Pagos realizados de créditos",
-            total: creditPayments.length,
-            datos: creditPayments,
-          },
-          eventos_equipos: {
-            descripcion: "Historial de estados por equipo",
-            total: unitEvents.length,
-            datos: unitEvents,
-          },
-          sucursales: {
-            descripcion: "Sucursales configuradas",
-            total: branches.length,
-            datos: branches,
-          },
-          usuarios: {
-            descripcion: "Usuarios del sistema (sin contraseñas)",
-            total: users.length,
-            datos: users.map((u: any) => ({
-              id: u.id, username: u.username, name: u.name,
-              email: u.email, role: u.role, createdAt: u.createdAt,
-            })),
-          },
-        },
+        modulos,
+        files: localFiles,
       };
-
+      backup.meta.localFileCount = backup.files.length;
       await connection.end();
 
       const filename = `electronat-backup-${new Date().toISOString().slice(0, 10)}.json`;
@@ -1059,7 +1000,7 @@ async function startServer() {
   // ──────────────────────────────────────────────────────────────────────────
   app.post(
     "/api/admin/restore",
-    express.json({ limit: "50mb" }),
+    express.json({ limit: "100mb" }),
     validateCSRF,
     async (req, res) => {
       const admin = await requireAdminRequest(req, res);
@@ -1068,140 +1009,293 @@ async function startServer() {
       let connection: any;
       try {
         const backup = req.body;
+        if (!backup || !backup.modulos || !backup.meta) {
+          return res.status(400).json({
+            error: "Estructura de backup inválida. Debe incluir meta y modulos.",
+            hint: "Usa el archivo generado por /api/admin/backup",
+          });
+        }
 
-      // Validar estructura del backup
-      if (!backup || !backup.modulos) {
-        return res.status(400).json({
-          error: "Estructura de backup inválida. Debe tener la propiedad 'modulos'.",
-          hint: "Usa el archivo generado por /api/admin/backup",
-        });
-      }
+        const modulos = backup.modulos;
+        const isCompleteProductionBackup =
+          backup.meta?.formatVersion === 2 && backup.meta?.mode === "production";
+        const isCompleteDemoBackup =
+          backup.meta?.formatVersion === 2 && backup.meta?.mode === "demo";
 
-      const modulos = backup.modulos;
-      const resultados: Record<string, any> = {};
+        if (isCompleteProductionBackup) {
+          const includedTables = backup.meta.includedTables;
+          const excludedTables = new Set(["sessions", "__drizzle_migrations"]);
+          const invalidTables = !Array.isArray(includedTables)
+            ? ["includedTables"]
+            : includedTables.filter((table: any) =>
+                typeof table !== "string" ||
+                !isSafeSqlIdentifier(table) ||
+                excludedTables.has(table)
+              );
+          const duplicateTables = Array.isArray(includedTables)
+            ? includedTables.filter((table: string, index: number) => includedTables.indexOf(table) !== index)
+            : [];
+          const missingModules = Array.isArray(includedTables)
+            ? includedTables.filter((table: string) => {
+                const entry = RESTORE_TABLE_ALLOWLIST.find((candidate) => candidate.table === table);
+                const key = entry?.key ?? "tabla_" + table;
+                return !Array.isArray(modulos[key]?.datos);
+              })
+            : [];
 
-      // ── MODO DEMO (sin DATABASE_URL) ──
-      if (!process.env.DATABASE_URL) {
-        const db = await import("../db");
+          if (
+            !Array.isArray(includedTables) ||
+            includedTables.length === 0 ||
+            invalidTables.length > 0 ||
+            duplicateTables.length > 0 ||
+            missingModules.length > 0 ||
+            !Array.isArray(backup.files)
+          ) {
+            return res.status(400).json({
+              error: "El archivo no es un backup completo de ELECTRONAT.",
+              invalidTables,
+              duplicateTables,
+              missingModules,
+            });
+          }
+        } else if (isCompleteDemoBackup) {
+          const includedCollections = backup.meta.includedCollections;
+          const invalidCollections = !Array.isArray(includedCollections)
+            ? ["includedCollections"]
+            : includedCollections.filter((name: any) =>
+                typeof name !== "string" || !/^MOCK_[A-Z0-9_]+$/.test(name)
+              );
+          const duplicateCollections = Array.isArray(includedCollections)
+            ? includedCollections.filter((name: string, index: number) => includedCollections.indexOf(name) !== index)
+            : [];
+          const missingModules = Array.isArray(includedCollections)
+            ? includedCollections.filter((name: string) => !Array.isArray(modulos["demo_" + name]?.datos))
+            : [];
 
-        // Orden de restauración (respeta dependencias)
-        const mapeo: Array<{ key: string; mock: any[] }> = [
-          { key: "sucursales",          mock: db.MOCK_BRANCHES },
-          { key: "proveedores",         mock: db.MOCK_SUPPLIERS },
-          { key: "clientes",            mock: db.MOCK_CUSTOMERS },
-          { key: "compras",             mock: db.MOCK_PURCHASES },
-          { key: "items_compras",       mock: db.MOCK_PURCHASE_ITEMS },
-          { key: "inventario",          mock: db.MOCK_UNITS },
-          { key: "eventos_equipos",     mock: db.MOCK_UNIT_EVENTS },
-          { key: "reparaciones",        mock: db.MOCK_REPAIRS },
-          { key: "garantias",           mock: db.MOCK_WARRANTIES },
-          { key: "cotizaciones",        mock: db.MOCK_QUOTATIONS },
-          { key: "items_cotizaciones",  mock: db.MOCK_QUOTATION_ITEMS },
-          { key: "ventas",              mock: db.MOCK_SALES },
-          { key: "items_ventas",        mock: db.MOCK_SALE_ITEMS },
-          { key: "devoluciones",        mock: db.MOCK_RETURNS },
-          { key: "caja_aperturas",      mock: db.MOCK_CASH_OPENINGS },
-          { key: "caja_cierres",        mock: db.MOCK_CASH_CLOSURES },
-          { key: "caja_transacciones",  mock: db.MOCK_FINANCIAL_TRANSACTIONS },
-          { key: "gastos_operativos",   mock: db.MOCK_OPERATIONAL_EXPENSES },
-          { key: "cuentas_por_pagar",   mock: db.MOCK_ACCOUNTS_PAYABLE },
-          { key: "cuentas_por_cobrar",  mock: db.MOCK_ACCOUNTS_RECEIVABLE },
-          { key: "pagos_credito",       mock: db.MOCK_CREDIT_PAYMENTS },
-        ];
-
-        for (const { key, mock } of mapeo) {
-          if (modulos[key]?.datos && Array.isArray(modulos[key].datos)) {
-            mock.length = 0;
-            mock.push(...modulos[key].datos);
-            resultados[key] = { restaurados: mock.length };
-          } else {
-            resultados[key] = { restaurados: 0, omitido: true };
+          if (
+            !Array.isArray(includedCollections) ||
+            includedCollections.length === 0 ||
+            invalidCollections.length > 0 ||
+            duplicateCollections.length > 0 ||
+            missingModules.length > 0 ||
+            !Array.isArray(backup.files)
+          ) {
+            return res.status(400).json({
+              error: "El archivo no es un backup completo del modo demo de ELECTRONAT.",
+              invalidCollections,
+              duplicateCollections,
+              missingModules,
+            });
           }
         }
 
-        db.syncMocksToDisk();
+        if (!process.env.DATABASE_URL) {
+          if (isCompleteProductionBackup) {
+            return res.status(400).json({
+              error: "Este backup de producción debe restaurarse en una instancia conectada a MySQL.",
+            });
+          }
 
-        return res.json({
-          success: true,
-          message: "✅ Backup restaurado correctamente en modo demo.",
-          backupFecha: backup.meta?.generatedAt || "desconocida",
-          backupVersion: backup.meta?.version || "desconocida",
-          modulos: resultados,
-        });
-      }
+          const db = await import("../db");
+          if (!isCompleteDemoBackup) {
+            return res.status(400).json({
+              error: "Este backup antiguo o parcial no se puede restaurar como backup completo.",
+            });
+          }
 
-      // ── MODO PRODUCCIÓN (con DATABASE_URL) ──
-      const mysql = await import("mysql2/promise");
-      connection = await mysql.default.createConnection(process.env.DATABASE_URL);
+          const collections = Object.entries(db)
+            .filter(([name, value]) => name.startsWith("MOCK_") && Array.isArray(value))
+            .sort(([left], [right]) => left.localeCompare(right));
+          const expectedNames = collections.map(([name]) => name);
+          const includedNames: string[] = backup.meta.includedCollections;
+          const missingFromBackup = expectedNames.filter((name) => !includedNames.includes(name));
+          const missingOnTarget = includedNames.filter((name) => !expectedNames.includes(name));
+          if (missingFromBackup.length > 0 || missingOnTarget.length > 0) {
+            return res.status(409).json({
+              error: "Las colecciones demo no coinciden con el archivo de backup.",
+              missingFromBackup,
+              missingOnTarget,
+            });
+          }
 
-      // Deshabilitar FK checks para insertar en cualquier orden
-      await connection.query("SET FOREIGN_KEY_CHECKS = 0");
-
-      // Función helper segura con validación de tabla y nombres de columna
-      const restaurarTabla = async (key: string, tabla: string) => {
-        if (!isSafeSqlIdentifier(tabla)) {
-          throw new Error(`Nombre de tabla inválido en restauración: ${tabla}`);
-        }
-        if (!modulos[key]?.datos || !Array.isArray(modulos[key].datos)) {
-          resultados[key] = { restaurados: 0, omitido: true };
-          return;
-        }
-
-        const filas: any[] = modulos[key].datos;
-        if (filas.length === 0) {
-          resultados[key] = { restaurados: 0 };
-          return;
-        }
-
-        // Vaciar tabla antes de restaurar
-        try {
-          await connection.query(`TRUNCATE TABLE \`${tabla}\``);
-        } catch { /* tabla puede no existir */ }
-
-        let insertados = 0;
-        for (const fila of filas) {
-          if (!fila || typeof fila !== "object" || Array.isArray(fila)) continue;
+          const stagedUploads = await stageLocalUploadsFromBackup(backup.files);
+          const previousCollections = new Map(
+            collections.map(([name, rows]) => [name, [...(rows as any[])]] as const),
+          );
           try {
-            const safeKeys = Object.keys(fila).filter(isSafeSqlIdentifier);
-            if (safeKeys.length === 0) continue;
-            const cols = safeKeys.map(c => `\`${c}\``).join(", ");
-            const vals = safeKeys.map(c => fila[c]);
-            const placeholders = vals.map(() => "?").join(", ");
-            await connection.query(
-              `INSERT IGNORE INTO \`${tabla}\` (${cols}) VALUES (${placeholders})`,
-              vals
-            );
-            insertados++;
-          } catch { /* ignorar filas con conflicto */ }
+            await activateStagedLocalUploads(stagedUploads);
+            for (const [name, rows] of collections) {
+              const destination = rows as any[];
+              const source = modulos["demo_" + name].datos;
+              destination.length = 0;
+              for (const row of source) destination.push(row);
+            }
+            db.syncMocksToDisk();
+            await finalizeStagedLocalUploads(stagedUploads);
+          } catch (restoreError) {
+            for (const [name, rows] of collections) {
+              const destination = rows as any[];
+              destination.length = 0;
+              for (const row of previousCollections.get(name) || []) destination.push(row);
+            }
+            await rollbackStagedLocalUploads(stagedUploads).catch(() => {});
+            throw restoreError;
+          }
+
+          const resultados: Record<string, any> = {};
+          for (const [name, rows] of collections) {
+            resultados["demo_" + name] = {
+              restaurados: (rows as any[]).length,
+              total: modulos["demo_" + name].datos.length,
+            };
+          }
+          resultados.archivos_locales = { restaurados: backup.files.length, total: backup.files.length };
+          return res.json({
+            success: true,
+            message: "Backup completo restaurado en modo demo.",
+            backupFecha: backup.meta?.generatedAt || "desconocida",
+            backupVersion: backup.meta?.version || "desconocida",
+            modulos: resultados,
+          });
+
         }
 
-        resultados[key] = { restaurados: insertados, total: filas.length };
-      };
+        if (!isCompleteProductionBackup) {
+          return res.status(400).json({
+            error: "Este archivo no es un backup completo de producción. Descargue uno nuevo desde ELECTRONAT.",
+          });
+        }
 
-      // Restaurar en orden estricto desde la allowlist autorizada
-      for (const entry of RESTORE_TABLE_ALLOWLIST) {
-        await restaurarTabla(entry.key, entry.table);
+        const mysql = await import("mysql2/promise");
+        connection = await mysql.default.createConnection(process.env.DATABASE_URL);
+        const quote = String.fromCharCode(96);
+
+        if (isCompleteProductionBackup) {
+          const backupTables: string[] = backup.meta.includedTables;
+          const [allTableRows] = await connection.query("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'");
+          const excludedTables = new Set(["sessions", "__drizzle_migrations"]);
+          const allTables = (allTableRows as any[]).map((row) => String(Object.values(row)[0]));
+          const unsafeTableNames = allTables.filter((table) => !isSafeSqlIdentifier(table));
+          if (unsafeTableNames.length > 0) {
+            await connection.end();
+            connection = null;
+            return res.status(409).json({
+              error: "La base destino tiene tablas con nombres no compatibles con este formato de backup.",
+              unsafeTableNames,
+            });
+          }
+          const liveTables = allTables
+            .filter((table) => !excludedTables.has(table))
+            .sort();
+          const backupTableSet = new Set(backupTables);
+          const liveTableSet = new Set(liveTables);
+          const missingFromBackup = liveTables.filter((table) => !backupTableSet.has(table));
+          const missingOnTarget = backupTables.filter((table) => !liveTableSet.has(table));
+          if (missingFromBackup.length > 0 || missingOnTarget.length > 0) {
+            await connection.end();
+            connection = null;
+            return res.status(409).json({
+              error: "El esquema de la base de datos no coincide con el del backup. Use la misma versión de ELECTRONAT.",
+              missingFromBackup,
+              missingOnTarget,
+            });
+          }
+
+          const stagedUploads = await stageLocalUploadsFromBackup(backup.files);
+          const restored: Record<string, any> = {};
+          let foreignKeysDisabled = false;
+          let transactionStarted = false;
+          let uploadsActivated = false;
+
+          try {
+            await connection.query("SET FOREIGN_KEY_CHECKS = 0");
+            foreignKeysDisabled = true;
+            await connection.beginTransaction();
+            transactionStarted = true;
+
+            if (allTables.includes("sessions")) {
+              await connection.query("DELETE FROM " + quote + "sessions" + quote);
+            }
+            for (const table of backupTables) {
+              await connection.query("DELETE FROM " + quote + table + quote);
+            }
+
+            for (const table of backupTables) {
+              const manifestEntry = RESTORE_TABLE_ALLOWLIST.find((entry) => entry.table === table);
+              const key = manifestEntry?.key ?? "tabla_" + table;
+              const rows: any[] = modulos[key].datos;
+              const [columnRows] = await connection.query("SHOW COLUMNS FROM " + quote + table + quote);
+              const allowedColumns = new Set((columnRows as any[]).map((column) => String(column.Field)));
+              let inserted = 0;
+
+              for (const row of rows) {
+                if (!row || typeof row !== "object" || Array.isArray(row)) {
+                  throw new Error("Registro inválido en el módulo " + key);
+                }
+                const columns = Object.keys(row);
+                if (columns.some((column) => !isSafeSqlIdentifier(column) || !allowedColumns.has(column))) {
+                  throw new Error("El módulo " + key + " contiene columnas desconocidas.");
+                }
+                if (columns.length === 0) continue;
+
+                const columnSql = columns.map((column) => quote + column + quote).join(", ");
+                const placeholders = columns.map(() => "?").join(", ");
+                const values = columns.map((column) => row[column]);
+                await connection.query(
+                  "INSERT INTO " + quote + table + quote +
+                    " (" + columnSql + ") VALUES (" + placeholders + ")",
+                  values,
+                );
+                inserted++;
+              }
+
+              restored[key] = { restaurados: inserted, total: rows.length };
+            }
+
+            const restoredFiles = await activateStagedLocalUploads(stagedUploads);
+            uploadsActivated = true;
+            restored.archivos_locales = { restaurados: restoredFiles, total: backup.files.length };
+            await connection.commit();
+            transactionStarted = false;
+          } catch (error) {
+            if (transactionStarted) await connection.rollback().catch(() => {});
+            if (uploadsActivated) {
+              await rollbackStagedLocalUploads(stagedUploads).catch((restoreError) => {
+                console.error("[Restore] Could not roll back local uploads:", restoreError);
+              });
+            } else {
+              await discardStagedLocalUploads(stagedUploads);
+            }
+            throw error;
+          } finally {
+            if (foreignKeysDisabled) {
+              await connection.query("SET FOREIGN_KEY_CHECKS = 1").catch((error: any) => {
+                console.error("[Restore] Could not re-enable foreign keys:", error?.message);
+              });
+            }
+          }
+
+          await finalizeStagedLocalUploads(stagedUploads);
+
+          await connection.end();
+          connection = null;
+          const totalRestaurados = Object.values(restored)
+            .reduce((sum: number, result: any) => sum + (result.restaurados || 0), 0);
+
+          return res.json({
+            success: true,
+            message: "Backup completo restaurado. Las sesiones se invalidaron por seguridad.",
+            backupFecha: backup.meta?.generatedAt || "desconocida",
+            backupVersion: backup.meta?.version || "desconocida",
+            modulos: restored,
+            totalRestaurados,
+          });
+        }
+      } catch (error: any) {
+        console.error("[Restore] Error:", error);
+        try { await connection?.end(); } catch {}
+        return res.status(500).json({ error: error.message });
       }
-
-      await connection.query("SET FOREIGN_KEY_CHECKS = 1");
-      await connection.end();
-
-      const totalRestaurados = Object.values(resultados)
-        .reduce((s: number, r: any) => s + (r.restaurados || 0), 0);
-
-      return res.json({
-        success: true,
-        message: `✅ Backup restaurado correctamente. ${totalRestaurados} registros importados.`,
-        backupFecha: backup.meta?.generatedAt || "desconocida",
-        backupVersion: backup.meta?.version || "desconocida",
-        modulos: resultados,
-      });
-
-    } catch (error: any) {
-      console.error("[Restore] Error:", error);
-      try { await connection?.end(); } catch {}
-      return res.status(500).json({ error: error.message });
-    }
   });
 
 

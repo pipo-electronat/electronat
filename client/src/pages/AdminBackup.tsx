@@ -42,7 +42,7 @@ const MODULO_INFO: Record<string, { label: string; icon: any; color: string }> =
   pagos_credito:       { label: "Pagos de Crédito",            icon: Wallet,      color: "green" },
   eventos_equipos:     { label: "Historial de Equipos",        icon: Clock,       color: "slate" },
   sucursales:          { label: "Sucursales",                  icon: Building2,   color: "indigo" },
-  usuarios:            { label: "Usuarios del Sistema",        icon: Users,       color: "slate" },
+  usuarios:            { label: "Usuarios y permisos",        icon: Users,       color: "slate" },
 };
 
 const COLOR_MAP: Record<string, string> = {
@@ -307,8 +307,8 @@ export default function AdminBackup() {
           <div>
             <p className="text-sm font-bold text-amber-300">Zona de Alta Sensibilidad</p>
             <p className="text-xs text-amber-400/80 mt-0.5">
-              Esta página contiene funciones críticas del sistema. El backup incluye todos los datos operativos de la empresa.
-              Guarde el archivo en un lugar seguro. La restauración reemplaza todos los datos actuales.
+              El respaldo incluye las tablas de la base de datos y las imágenes locales. Contiene datos de clientes, configuraciones y hashes de contraseñas; guárdelo en un lugar privado.
+              El código fuente está en GitHub. Las variables secretas de Railway se configuran por separado. Restaurar reemplaza los datos actuales e invalida las sesiones.
             </p>
           </div>
         </div>
@@ -322,7 +322,7 @@ export default function AdminBackup() {
               </div>
               <div>
                 <h2 className="text-base font-black text-white">Descargar Backup Completo</h2>
-                <p className="text-xs text-slate-400">Exporta todos los datos del sistema en formato JSON organizado</p>
+                <p className="text-xs text-slate-400">Exporta las tablas del sistema, permisos, configuración y archivos locales en JSON</p>
               </div>
             </div>
           </div>
@@ -371,7 +371,7 @@ export default function AdminBackup() {
                     <div>
                       <p className="text-sm font-black text-white">Backup generado exitosamente</p>
                       <p className="text-xs text-slate-400">
-                        {new Date(backupData.meta.generatedAt).toLocaleString("es-BO")} · v{backupData.meta.version}
+                        {new Date(backupData.meta.generatedAt).toLocaleString("es-BO")} · v{backupData.meta.version} · {backupData.meta.includedTables?.length ?? backupData.meta.includedCollections?.length ?? Object.keys(backupData.modulos || {}).length} {backupData.meta.mode === "demo" ? "colecciones" : "tablas"} · {backupData.files?.length ?? 0} imágenes
                       </p>
                     </div>
                   </div>
@@ -392,8 +392,8 @@ export default function AdminBackup() {
                 {showModules && (
                   <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
                     {Object.entries(backupData.modulos).map(([key, mod]: [string, any]) => {
-                      const info = MODULO_INFO[key];
-                      if (!info) return null;
+                      const info = MODULO_INFO[key] || { label: backupData?.modulos?.[key]?.descripcion || key.replace(/_/g, " "), icon: Database, color: "slate" };
+
                       const Icon = info.icon;
                       return (
                         <div key={key} className="flex items-center justify-between p-3 bg-white/5 rounded-xl border border-white/10">
@@ -421,7 +421,7 @@ export default function AdminBackup() {
               </div>
               <div>
                 <h2 className="text-base font-black text-white">Restaurar Backup / Migración</h2>
-                <p className="text-xs text-slate-400">Importa un backup generado por ELECTRONAT para restaurar o migrar datos</p>
+                <p className="text-xs text-slate-400">Restaura un backup completo reciente en una instancia con esquema compatible</p>
               </div>
             </div>
           </div>
@@ -493,8 +493,8 @@ export default function AdminBackup() {
                     <p className="text-sm font-black text-red-300">¿Confirma la restauración?</p>
                   </div>
                   <p className="text-xs text-red-300/80">
-                    Todos los datos actuales serán reemplazados por los datos del archivo seleccionado.
-                    Se restaurarán: inventario, ventas, compras, clientes, reparaciones, finanzas y más.
+                    Los datos actuales y las imágenes locales serán reemplazados por el contenido del archivo seleccionado.
+                    Las sesiones abiertas se invalidarán; tendrá que volver a iniciar sesión después de restaurar.
                   </p>
                 </div>
 
@@ -537,10 +537,10 @@ export default function AdminBackup() {
 
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
                   {Object.entries(restoreResult.modulos || {}).map(([key, result]: [string, any]) => {
-                    const info = MODULO_INFO[key];
-                    if (!info) return null;
+                    const info = MODULO_INFO[key] || { label: backupData?.modulos?.[key]?.descripcion || key.replace(/_/g, " "), icon: Database, color: "slate" };
+
                     const Icon = info.icon;
-                    const omitido = result.omitido || result.restaurados === 0;
+                    const omitido = result.omitido || (result.restaurados === 0 && result.total > 0);
                     return (
                       <div key={key} className={`flex items-center justify-between p-3 rounded-xl border ${omitido ? "bg-white/5 border-white/10" : "bg-emerald-500/10 border-emerald-500/20"}`}>
                         <div className="flex items-center gap-2 min-w-0">
@@ -572,10 +572,9 @@ export default function AdminBackup() {
           <div>
             <p className="text-xs font-bold text-slate-300 mb-1">Información técnica</p>
             <p className="text-xs text-slate-400">
-              El archivo de backup contiene todos los datos operativos en formato JSON estructurado por módulos.
-              Incluye: inventario, ventas, compras, clientes, proveedores, reparaciones, garantías, devoluciones,
-              caja (transacciones, aperturas y cierres), gastos operativos, cuentas por cobrar/pagar,
-              sucursales y usuarios (sin contraseñas). Compatible con migraciones entre servidores.
+              El backup completo incluye todas las tablas de datos de MySQL, las colecciones del modo demo y las imágenes guardadas localmente.
+              Incluye usuarios y hashes de contraseñas; no guarda contraseñas en texto plano, sesiones temporales ni secretos de Railway.
+              El código fuente se conserva en GitHub. La restauración completa requiere una versión compatible del esquema.
             </p>
           </div>
         </div>
